@@ -4,7 +4,6 @@ from hashlib import sha256
 from pathlib import Path
 from urllib.request import urlretrieve
 
-import numpy as np
 import pandas as pd
 from sklearn.model_selection import train_test_split
 
@@ -57,7 +56,7 @@ def prepare():
     sites = pd.read_csv(source("phi.zip"), usecols=["Domain", "label"] + URL + PAGE)
     print("PhiUSIIL:", len(sites))
 
-    positives = round(SIZE * (sites.label == 0).mean())
+    positive_rate = (sites.label == 0).mean()
 
     sites = sites.dropna().sample(frac=1, random_state=SEED).copy()
     sites["Domain"] = sites.Domain.str.lower().str.replace(r"^www\.", "", regex=True)
@@ -65,13 +64,6 @@ def prepare():
     sites["y"] = 1 - sites.pop("label")
     sites = sites.drop(columns="Domain")
     print("Уникальные хосты после удаления повторов признаков:", len(sites))
-
-    sites = pd.concat(
-        [
-            sites[sites.y == 1].sample(positives, random_state=SEED),
-            sites[sites.y == 0].sample(SIZE - positives, random_state=SEED),
-        ]
-    )
 
     cve = pd.read_csv(
         source("cve.csv"), usecols=["CVE-ID", "DESCRIPTION", "CVSS-V3", "CWE-ID"]
@@ -98,18 +90,48 @@ def prepare():
         (cve.cwe == "unknown").sum(),
     )
 
-    cve = cve[["text", "cwe", "y"]].sample(SIZE, random_state=SEED)
+    cve = cve[["text", "cwe", "y"]]
 
-    for name, df in [("phishing", sites), ("cvss", cve)]:
+    for name, pool in [("phishing", sites), ("cvss", cve)]:
+        df = sample_rows(pool, SIZE, positive_rate if name == "phishing" else None)
         train, test = train_test_split(
             df,
             test_size=0.2,
             random_state=SEED,
             stratify=df.y if name == "phishing" else None,
         )
-        for part, frame in [("train", train), ("test", test)]:
+        # Сохраняем исходные 12 000 и исключаем из расширения все 15 000 строк.
+        extra = sample_rows(
+            pool.drop(df.index), 68000, positive_rate if name == "phishing" else None
+        )
+        addition, holdout = train_test_split(
+            extra,
+            test_size=16000,
+            random_state=SEED,
+            stratify=extra.y if name == "phishing" else None,
+        )
+        large = pd.concat([train, addition]).sample(frac=1, random_state=SEED)
+
+        for part, frame in [
+            ("train", train),
+            ("test", test),
+            ("train_80k", large),
+            ("test_80k", holdout),
+        ]:
             frame.to_csv(OUT / f"{name}_{part}.csv", index=False)
             print(name, part, len(frame), frame.y.mean())
+
+
+def sample_rows(pool, size, positive_rate):
+    if positive_rate is None:
+        return pool.sample(size, random_state=SEED)
+    positives = round(size * positive_rate)
+    return pd.concat(
+        [
+            pool[pool.y == 1].sample(positives, random_state=SEED),
+            pool[pool.y == 0].sample(size - positives, random_state=SEED),
+        ]
+    )
 
 
 def load(task, part="train"):
