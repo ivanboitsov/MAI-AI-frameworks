@@ -62,12 +62,32 @@ class Linear:
             return self
         self.w = np.zeros(a.shape[1])
 
+        def loss(weights):
+            logits = a @ weights
+            return (
+                np.logaddexp(0, logits).sum()
+                - y @ logits
+                + 0.5 * weights @ reg @ weights
+            )
+
+        current_loss = loss(self.w)
         for _ in range(60):
             p = sigmoid(a @ self.w)
             gradient = a.T @ (p - y) + reg @ self.w
             hessian = (a.T * (p * (1 - p))) @ a + reg
             step = np.linalg.solve(hessian, gradient)
-            self.w -= step
+
+            # На данных с выбросами полный шаг Ньютона может увеличить потери.
+            for _ in range(40):
+                candidate = self.w - step
+                next_loss = loss(candidate)
+                if next_loss <= current_loss + 1e-8:
+                    self.w = candidate
+                    current_loss = next_loss
+                    break
+                step *= 0.5
+            else:
+                raise ArithmeticError("Не удалось подобрать шаг Ньютона")
 
             if np.linalg.norm(step) < 1e-7:
                 break
