@@ -19,6 +19,13 @@ class ReportTests(unittest.TestCase):
             with self.subTest(path=path):
                 notebook = nbformat.read(path, as_version=4)
                 nbformat.validate(notebook)
+                self.assertTrue(
+                    any(
+                        cell.id.startswith("scale-") and cell.get("outputs")
+                        for cell in notebook.cells
+                    ),
+                    f"Отсутствуют результаты расширенного эксперимента в {path.name}",
+                )
 
                 for i, cell in enumerate(notebook.cells):
                     if cell.cell_type != "code":
@@ -53,6 +60,49 @@ class ReportTests(unittest.TestCase):
             else:
                 self.assertTrue((table.RMSE >= table.MAE).all())
                 self.assertTrue(table.Within1.between(0, 1).all())
+
+    def test_scale_report(self):
+        folder = ROOT / "results"
+        report = pd.read_csv(folder / "benchmark_80000.csv")
+        labs = pd.concat(
+            [pd.read_csv(folder / f"{lab}_80k.csv") for lab in range(1, 6)],
+            ignore_index=True,
+        )
+        pd.testing.assert_frame_equal(report, labs)
+
+        self.assertEqual(len(report), 40)
+        self.assertTrue(report.test.eq(16000).all())
+        self.assertTrue((report[["prep_s", "fit_s", "predict_s"]] >= 0).all().all())
+
+        for task in TASKS:
+            baseline = results(task)
+            settings = baseline[baseline["mode"] == BEST].set_index(
+                ["algorithm", "implementation"]
+            )[["extra", "tune"]]
+
+            for size in (12000, 64000):
+                group = report[(report.task == task) & (report.train == size)]
+                measured = group.set_index(["algorithm", "implementation"])
+                pd.testing.assert_frame_equal(measured[settings.columns], settings)
+
+                if task == "phishing":
+                    # Ловим вырождение логистической модели в постоянный ответ.
+                    self.assertTrue(group.F1.between(0, 1, inclusive="right").all())
+                else:
+                    self.assertTrue((group.RMSE >= group.MAE).all())
+
+    @unittest.skipUnless(
+        (OUT / "cvss_train_80k.csv").exists(), "Сначала выполните python -m src.data"
+    )
+    def test_scale_splits(self):
+        for task in TASKS:
+            small, old_test = load(task), load(task, "test")
+            large, holdout = load(task, "train_80k"), load(task, "test_80k")
+            self.assertEqual((len(large), len(holdout)), (64000, 16000))
+            keys = URL + PAGE if task == "phishing" else ["text"]
+            combined = pd.concat([large, holdout, old_test])
+            self.assertFalse(combined.duplicated(keys).any())
+            self.assertEqual(len(large.merge(small)), len(small))
 
     @unittest.skipUnless(
         (OUT / "cvss_train.csv").exists(), "Сначала выполните python -m src.data"
